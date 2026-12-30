@@ -1,3 +1,5 @@
+> CG3000-2STAUS fork, see [cg3000-2staus/README.md](cg3000-2staus/README.md).
+
 ![OpenWrt logo](include/logo.png)
 
 OpenWrt Project is a Linux operating system targeting embedded devices. Instead
