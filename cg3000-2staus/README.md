@@ -21,6 +21,7 @@ Unofficial, tested on one unit.
 | 865 | Correct HT-PHY TX control word (all HT-PHY devices) |
 | 866 | SPROM power calibration, MCS 0-7 |
 | 867 | Rate control credits the rate that was used |
+| 868 | Retry limits take effect, 10 tries instead of 4 |
 | dtsi | Readable console at 115200 |
 
 b43 used the N-PHY layout for TX PHY control word 1. HT-PHY differs:

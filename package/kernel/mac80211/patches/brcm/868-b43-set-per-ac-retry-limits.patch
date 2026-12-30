@@ -1,0 +1,52 @@
+Subject: [PATCH] b43: set the per-AC retry limits on HT-PHY
+
+With QoS the firmware uses these and ignores the global ones, so changing the
+retry limits had no effect. Same layout as brcmsmac. Raise the long limit from
+4 to 10.
+
+---
+--- a/drivers/net/wireless/broadcom/b43/b43.h
++++ b/drivers/net/wireless/broadcom/b43/b43.h
+@@ -302,6 +302,7 @@
+ /* Attempts at the primary rate before the firmware uses the fallback rate */
+ #define B43_SHORT_FALLBACK_LIMIT	3
+ #define B43_LONG_FALLBACK_LIMIT		2
++#define B43_SHM_SH_AC_TXLMT(ac)		(0x0300 + 2 * (ac)) /* Per-AC retry limits, used with QoS */
+ #define B43_SHM_SH_BEACPHYCTL		0x0054	/* Beacon PHY TX control word (see PHY TX control) */
+ #define B43_SHM_SH_EXTNPHYCTL		0x00B0	/* Extended bytes for beacon PHY control (N) */
+ #define B43_SHM_SH_BCN_LI		0x00B6	/* beacon listen interval */
+@@ -618,6 +619,7 @@
+ 
+ #define B43_DEFAULT_SHORT_RETRY_LIMIT	7
+ #define B43_DEFAULT_LONG_RETRY_LIMIT	4
++#define B43_HT_LONG_RETRY_LIMIT		10	/* No A-MPDU retries to rely on */
+ 
+ #define B43_PHY_TX_BADNESS_LIMIT	1000
+ 
+--- a/drivers/net/wireless/broadcom/b43/main.c
++++ b/drivers/net/wireless/broadcom/b43/main.c
+@@ -4236,6 +4236,16 @@
+ 			short_retry);
+ 	b43_shm_write16(dev, B43_SHM_SCRATCH, B43_SHM_SC_LRLIMIT,
+ 			long_retry);
++
++	if (dev->phy.type == B43_PHYTYPE_HT && dev->qos_enabled) {
++		u16 limits = short_retry | B43_SHORT_FALLBACK_LIMIT << 4 |
++			     long_retry << 8 | B43_LONG_FALLBACK_LIMIT << 12;
++		int ac;
++
++		for (ac = 0; ac < B43_QOS_QUEUE_NUM; ac++)
++			b43_shm_write16(dev, B43_SHM_SHARED,
++					B43_SHM_SH_AC_TXLMT(ac), limits);
++	}
+ }
+ 
+ static int b43_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
+@@ -5641,6 +5651,7 @@
+ 
+ 	if (have_2ghz_phy) {
+ 		if (dev->phy.type == B43_PHYTYPE_HT) {
++			hw->wiphy->retry_long = B43_HT_LONG_RETRY_LIMIT;
+ 			hw->wiphy->bands[NL80211_BAND_2GHZ] = limited_2g ?
+ 				&b43_band_2ghz_ht_limited :
+ 				&b43_band_2GHz_ht;
