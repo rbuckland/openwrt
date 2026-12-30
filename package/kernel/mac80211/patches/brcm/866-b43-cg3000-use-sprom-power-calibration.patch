@@ -1,0 +1,70 @@
+Subject: [PATCH] b43: cg3000: use SPROM power calibration, enable MCS 0-7
+
+The fixed target power and idle TSSI overdrive the PA. Default to SPROM.
+
+---
+--- a/drivers/net/wireless/broadcom/b43/main.c
++++ b/drivers/net/wireless/broadcom/b43/main.c
+@@ -157,15 +157,15 @@
+ MODULE_PARM_DESC(cg3000_txpwr_phyctl,
+ 		 "Override CG3000-2STAUS PHY TX header power field 0..63 (-1 uses 63)");
+ 
+-int b43_modparam_cg3000_target_power = 124;
++int b43_modparam_cg3000_target_power = -1;
+ module_param_named(cg3000_target_power, b43_modparam_cg3000_target_power, int, 0644);
+ MODULE_PARM_DESC(cg3000_target_power,
+-		 "CG3000-2STAUS HTPHY target power register value (default 124, -1 uses SPROM/eCos-derived default)");
++		 "CG3000-2STAUS HTPHY target power register value (default -1 uses SPROM)");
+ 
+-int b43_modparam_cg3000_idle_tssi = 40;
++int b43_modparam_cg3000_idle_tssi = -1;
+ module_param_named(cg3000_idle_tssi, b43_modparam_cg3000_idle_tssi, int, 0644);
+ MODULE_PARM_DESC(cg3000_idle_tssi,
+-		 "CG3000-2STAUS HTPHY idle TSSI register value (default 40, -1 uses SPROM/eCos-derived default)");
++		 "CG3000-2STAUS HTPHY idle TSSI register value (default -1 uses SPROM)");
+ 
+ int b43_modparam_cg3000_aa2g = 3;
+ module_param_named(cg3000_aa2g, b43_modparam_cg3000_aa2g, int, 0644);
+@@ -5618,12 +5618,8 @@
+ 
+ 	memset(sband->ht_cap.mcs.rx_mask, 0,
+ 	       sizeof(sband->ht_cap.mcs.rx_mask));
+-	/*
+-	 * Current b43 HTPHY TX support is reliable only at the lower single
+-	 * stream MCS rates on CG3000.  Advertising the full SPROM RX chain set
+-	 * lets minstrel probe MCS5/MCS7 and causes heavy retries/beacon loss.
+-	 */
+-	sband->ht_cap.mcs.rx_mask[0] = 0x07;
++	/* TX header support covers one spatial stream */
++	sband->ht_cap.mcs.rx_mask[0] = 0xff;
+ 	sband->ht_cap.mcs.tx_params = IEEE80211_HT_MCS_TX_DEFINED;
+ }
+ 
+--- a/drivers/net/wireless/broadcom/b43/phy_ht.c
++++ b/drivers/net/wireless/broadcom/b43/phy_ht.c
+@@ -620,11 +620,6 @@
+ 		 * 2 GHz idle TSSI initvars and passes them directly to
+ 		 * MCP_iHtPhySetIdleTssiForCore(), instead of measuring them
+ 		 * with a live TX tone.
+-		 *
+-		 * Empirical CG3000 initramfs tests show the SPROM idle TSSI
+-		 * value is too weak with b43's HT power-control path.  Keep a
+-		 * module parameter so the board default can still be swept
+-		 * without rebuilding the image.
+ 		 */
+ 		for (core = 0; core < 3; core++)
+ 			phy_ht->idle_tssi[core] =
+@@ -1700,13 +1695,6 @@
+ 			for (c = 0; c < 3; c++)
+ 				target[c] = override;
+ 		}
+-		/*
+-		 * eCos MCP_iHtPhySetupTxPowerControl() derives its target from
+-		 * per-core 2 GHz board initvars plus temperature-power offsets,
+-		 * not directly from SPROM maxpwr.  CG3000 initramfs tests found
+-		 * 124 to be the strongest stable b43 value; the module parameter
+-		 * remains writable for later RF/power-control sweeps.
+-		 */
+ 	}
+ 
+ 	b43_phy_set(dev, B43_PHY_HT_TSSIMODE, B43_PHY_HT_TSSIMODE_EN);
