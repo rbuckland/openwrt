@@ -1,0 +1,18 @@
+Subject: [PATCH] net: dsa: b53: enable assisted learning on the CPU port
+
+The CPU port does not learn, so a Wi-Fi client roaming in from the LAN side
+stays on the old port until its entry ages out.
+
+---
+--- a/drivers/net/dsa/b53/b53_common.c
++++ b/drivers/net/dsa/b53/b53_common.c
+@@ -1270,6 +1270,9 @@
+ 	 */
+ 	ds->untag_vlan_aware_bridge_pvid = true;
+ 
++	/* The CPU port does not learn. Sync addresses of roaming stations. */
++	ds->assisted_learning_on_cpu_port = true;
++
+ 	if (dev->chip_id == BCM53101_DEVICE_ID) {
+ 		/* BCM53101 uses 0.5 second increments */
+ 		ds->ageing_time_min = 1 * 500;
