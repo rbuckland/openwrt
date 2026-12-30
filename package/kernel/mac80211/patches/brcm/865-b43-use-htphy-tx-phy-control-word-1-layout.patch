@@ -1,0 +1,156 @@
+Subject: [PATCH] b43: use the HT-PHY layout of TX PHY control word 1
+
+On HT-PHY, bits 3-8 are a signed power offset and bits 10-14 a spatial map,
+not mode, coding rate and modulation. The N-PHY values changed the power per
+rate, worst for MCS 5 and 48 Mbit/s. Write the SPROM per-rate offsets instead.
+
+---
+--- a/drivers/net/wireless/broadcom/b43/main.c
++++ b/drivers/net/wireless/broadcom/b43/main.c
+@@ -1789,41 +1789,6 @@
+ 	       B43_TXH_PHY_TXPWR_SHIFT;
+ }
+ 
+-static u16 b43_beacon_phy_ctl1(struct b43_wldev *dev, u8 rate)
+-{
+-	if (dev->phy.type != B43_PHYTYPE_HT)
+-		return 0;
+-
+-	switch (rate) {
+-	case B43_OFDM_RATE_6MB:
+-		return B43_TXH_PHY1_BW_20 | B43_TXH_PHY1_CRATE_1_2 |
+-		       B43_TXH_PHY1_MODUL_BPSK | B43_TXH_PHY1_MODE_SISO;
+-	case B43_OFDM_RATE_9MB:
+-		return B43_TXH_PHY1_BW_20 | B43_TXH_PHY1_CRATE_3_4 |
+-		       B43_TXH_PHY1_MODUL_BPSK | B43_TXH_PHY1_MODE_SISO;
+-	case B43_OFDM_RATE_12MB:
+-		return B43_TXH_PHY1_BW_20 | B43_TXH_PHY1_CRATE_1_2 |
+-		       B43_TXH_PHY1_MODUL_QPSK | B43_TXH_PHY1_MODE_SISO;
+-	case B43_OFDM_RATE_18MB:
+-		return B43_TXH_PHY1_BW_20 | B43_TXH_PHY1_CRATE_3_4 |
+-		       B43_TXH_PHY1_MODUL_QPSK | B43_TXH_PHY1_MODE_SISO;
+-	case B43_OFDM_RATE_24MB:
+-		return B43_TXH_PHY1_BW_20 | B43_TXH_PHY1_CRATE_1_2 |
+-		       B43_TXH_PHY1_MODUL_QAM16 | B43_TXH_PHY1_MODE_SISO;
+-	case B43_OFDM_RATE_36MB:
+-		return B43_TXH_PHY1_BW_20 | B43_TXH_PHY1_CRATE_3_4 |
+-		       B43_TXH_PHY1_MODUL_QAM16 | B43_TXH_PHY1_MODE_SISO;
+-	case B43_OFDM_RATE_48MB:
+-		return B43_TXH_PHY1_BW_20 | B43_TXH_PHY1_CRATE_2_3 |
+-		       B43_TXH_PHY1_MODUL_QAM64 | B43_TXH_PHY1_MODE_SISO;
+-	case B43_OFDM_RATE_54MB:
+-		return B43_TXH_PHY1_BW_20 | B43_TXH_PHY1_CRATE_3_4 |
+-		       B43_TXH_PHY1_MODUL_QAM64 | B43_TXH_PHY1_MODE_SISO;
+-	default:
+-		return B43_TXH_PHY1_BW_20 | B43_TXH_PHY1_MODE_SISO;
+-	}
+-}
+-
+ static void b43_write_beacon_template(struct b43_wldev *dev,
+ 				      u16 ram_offset,
+ 				      u16 shm_size_offset)
+@@ -1879,7 +1844,7 @@
+ 	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_BEACPHYCTL, ctl);
+ 
+ 	if (dev->phy.type == B43_PHYTYPE_HT) {
+-		u16 ext_ctl = b43_beacon_phy_ctl1(dev, rate);
++		u16 ext_ctl = b43_generate_tx_phy_ctl1(dev, rate);
+ 
+ 		b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_EXTNPHYCTL,
+ 				ext_ctl);
+--- a/drivers/net/wireless/broadcom/b43/xmit.c
++++ b/drivers/net/wireless/broadcom/b43/xmit.c
+@@ -232,6 +232,54 @@
+ 	return 3 * nsyms - 3;
+ }
+ 
++/* HT-PHY: signed power offset (0.5 dB) and spatial map, no rate or mode bits */
++static u16 b43_htphy_tx_phy_ctl1(struct b43_wldev *dev, u8 bitrate,
++				 bool mcs, u8 mcs_idx)
++{
++	struct ssb_sprom *sprom = dev->dev->bus_sprom;
++	u32 offsets;
++	u8 idx;
++
++	if (mcs) {
++		offsets = sprom->mcsbw202gpo;
++		idx = mcs_idx;
++	} else {
++		offsets = b43_is_cck_rate(bitrate) ? sprom->cckbw202gpo :
++						     sprom->legofdmbw202gpo;
++		switch (bitrate) {
++		case B43_CCK_RATE_2MB:
++		case B43_OFDM_RATE_9MB:
++			idx = 1;
++			break;
++		case B43_CCK_RATE_5MB:
++		case B43_OFDM_RATE_12MB:
++			idx = 2;
++			break;
++		case B43_CCK_RATE_11MB:
++		case B43_OFDM_RATE_18MB:
++			idx = 3;
++			break;
++		case B43_OFDM_RATE_24MB:
++			idx = 4;
++			break;
++		case B43_OFDM_RATE_36MB:
++			idx = 5;
++			break;
++		case B43_OFDM_RATE_48MB:
++			idx = 6;
++			break;
++		case B43_OFDM_RATE_54MB:
++			idx = 7;
++			break;
++		default:
++			idx = 0;
++		}
++	}
++
++	return B43_TXH_PHY1_BW_20 |
++	       ((offsets >> (idx * 4)) & 0xf) << B43_TXH_PHY1_HT_PWROFF_SHIFT;
++}
++
+ /* TODO: verify if needed for SSLPN or LCN  */
+ static u16 b43_generate_tx_phy_ctl1_mcs(struct b43_wldev *dev, u8 bitrate,
+ 					bool mcs, u8 mcs_idx)
+@@ -241,6 +289,9 @@
+ 	u16 control = 0;
+ 	u16 bw;
+ 
++	if (phy->type == B43_PHYTYPE_HT)
++		return b43_htphy_tx_phy_ctl1(dev, bitrate, mcs, mcs_idx);
++
+ 	if (phy->type == B43_PHYTYPE_LP)
+ 		bw = B43_TXH_PHY1_BW_20;
+ 	else /* FIXME */
+@@ -264,7 +315,7 @@
+ 	return control;
+ }
+ 
+-static u16 b43_generate_tx_phy_ctl1(struct b43_wldev *dev, u8 bitrate)
++u16 b43_generate_tx_phy_ctl1(struct b43_wldev *dev, u8 bitrate)
+ {
+ 	return b43_generate_tx_phy_ctl1_mcs(dev, bitrate, false, 0);
+ }
+--- a/drivers/net/wireless/broadcom/b43/xmit.h
++++ b/drivers/net/wireless/broadcom/b43/xmit.h
+@@ -168,6 +168,8 @@
+ #define  B43_TXH_PHY1_BW_20U		0x0003 /* 20 MHz upper */
+ #define  B43_TXH_PHY1_BW_40		0x0004 /* 40 MHz */
+ #define  B43_TXH_PHY1_BW_40DUP		0x0005 /* 40 MHz duplicate */
++/* HT-PHY: signed power offset, 0.5 dB, positive lowers power */
++#define B43_TXH_PHY1_HT_PWROFF_SHIFT	3
+ #define B43_TXH_PHY1_MODE		0x0038 /* Mode */
+ #define  B43_TXH_PHY1_MODE_SISO		0x0000 /* SISO */
+ #define  B43_TXH_PHY1_MODE_CDD		0x0008 /* CDD */
+@@ -203,6 +205,8 @@
+ }
+ 
+ 
++u16 b43_generate_tx_phy_ctl1(struct b43_wldev *dev, u8 bitrate);
++
+ int b43_generate_txhdr(struct b43_wldev *dev,
+ 		       u8 * txhdr,
+ 		       struct sk_buff *skb_frag,
