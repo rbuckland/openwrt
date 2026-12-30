@@ -1,0 +1,21 @@
+Subject: [PATCH] b43: fix the HT-PHY clip threshold mask
+
+The mask was inverted. It cleared the clip 1 field and ORed into clip 2, giving
+0x000d instead of 0x014d. N-PHY does the same write with ~0x3f.
+
+---
+--- a/drivers/net/wireless/broadcom/b43/phy_ht.c
++++ b/drivers/net/wireless/broadcom/b43/phy_ht.c
+@@ -2029,9 +2029,9 @@
+ 	b43_httab_write_few(dev, B43_HTTAB16(40, 0x8), 4,
+ 			    0x09, 0x0e, 0x13, 0x18);
+ 
+-	b43_phy_maskset(dev, B43_PHY_OFDM(0x24), 0x3f, 0xd);
+-	b43_phy_maskset(dev, B43_PHY_OFDM(0x64), 0x3f, 0xd);
+-	b43_phy_maskset(dev, B43_PHY_OFDM(0xa4), 0x3f, 0xd);
++	b43_phy_maskset(dev, B43_PHY_OFDM(0x24), ~0x3f, 0xd);
++	b43_phy_maskset(dev, B43_PHY_OFDM(0x64), ~0x3f, 0xd);
++	b43_phy_maskset(dev, B43_PHY_OFDM(0xa4), ~0x3f, 0xd);
+ 
+ 	b43_phy_set(dev, B43_PHY_EXTG(0x060), 0x1);
+ 	b43_phy_set(dev, B43_PHY_EXTG(0x064), 0x1);
