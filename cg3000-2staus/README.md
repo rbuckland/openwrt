@@ -18,10 +18,12 @@ Unofficial, tested on one unit.
 |---|---|
 | 709 | Clients roaming in from another AP no longer stall |
 | 710 | Read SPROM rev 9 per-rate power offsets |
+| 864 | Correct the strong-signal clip threshold (all HT-PHY devices) |
 | 865 | Correct HT-PHY TX control word (all HT-PHY devices) |
 | 866 | SPROM power calibration, MCS 0-7 |
 | 867 | Rate control credits the rate that was used |
 | 868 | Retry limits take effect, 10 tries instead of 4 |
+| 869 | Strong clients no longer lose frames in bursts |
 | dtsi | Readable console at 115200 |
 
 b43 used the N-PHY layout for TX PHY control word 1. HT-PHY differs:
@@ -41,6 +43,13 @@ Frame delivery at close range, 1000-byte pings:
 | MCS 7 | 0% | 98% |
 
 TCP downlink went from 10.8 to 20 Mbit/s.
+
+Patch 869, phone at -23 dBm, setting switched every 4 s:
+
+| Core 2 gains | Frames | Failed |
+|---|---|---|
+| Overwritten | 10458 | 14.2% |
+| Intact | 29389 | 0.1% |
 
 ## Limits
 

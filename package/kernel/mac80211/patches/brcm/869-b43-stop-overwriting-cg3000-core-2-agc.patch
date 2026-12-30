@@ -1,0 +1,746 @@
+Subject: [PATCH] b43: do not overwrite the core 2 AGC gains on CG3000
+
+0x455-0x457 is a table port on a later HT-PHY. On rev 1 it is the core 2 clip
+gain codes, so each table upload corrupted them and strong clients lost frames.
+None of the uploads reached a table. Remove them.
+
+---
+--- a/drivers/net/wireless/broadcom/b43/phy_ht.c
++++ b/drivers/net/wireless/broadcom/b43/phy_ht.c
+@@ -753,716 +753,16 @@
+ }
+ 
+ 
+-static u8 b43_phy_ht_cg3000_swctrlmap_byte(const u32 map[5],
+-					   unsigned int offset)
+-{
+-	u32 word = map[offset / 4];
+-
+-	return (word >> (8 * (3 - (offset % 4)))) & 0xff;
+-}
+-
+-static u8 b43_phy_ht_cg3000_swctrlmap_low(const u32 map[5], bool path,
+-					  unsigned int index)
+-{
+-	unsigned int offset = index * 4;
+-
+-	return b43_phy_ht_cg3000_swctrlmap_byte(map, offset + (path ? 0 : 1));
+-}
+-
+-static u8 b43_phy_ht_cg3000_swctrlmap_high(const u32 map[5], bool path,
+-					   unsigned int index)
+-{
+-	unsigned int offset = index * 4;
+-
+-	return b43_phy_ht_cg3000_swctrlmap_byte(map, offset + (path ? 2 : 3));
+-}
+-
+-static u16 b43_phy_ht_cg3000_swctrlmap_flags(const u32 map[5])
+-{
+-	return b43_phy_ht_cg3000_swctrlmap_byte(map, 18) << 8 |
+-	       b43_phy_ht_cg3000_swctrlmap_byte(map, 19);
+-}
+-
+-#define B43_PHY_HT_RFSEQ_TABLE_ADDR		0x455
+-#define B43_PHY_HT_RFSEQ_TABLE_DATALO		0x456
+-#define B43_PHY_HT_RFSEQ_TABLE_DATAHI		0x457
+-
+-static int b43_modparam_cg3000_rfseq_route;
+-module_param_named(cg3000_rfseq_route, b43_modparam_cg3000_rfseq_route,
+-		   int, 0644);
+-MODULE_PARM_DESC(cg3000_rfseq_route,
+-		 "CG3000 RF-sequencer PHY register route: 0=raw, 1=EXTG, 2=OFDM, 3=HTTAB");
+-
+-static bool b43_modparam_cg3000_swctrlmap = true;
+-module_param_named(cg3000_swctrlmap, b43_modparam_cg3000_swctrlmap,
+-		   bool, 0644);
+-MODULE_PARM_DESC(cg3000_swctrlmap,
+-		 "Program CG3000-2STAUS eCos swctrlmap_2g RF switch table");
+-
+-static int b43_modparam_cg3000_swctrlmap_variant;
+-module_param_named(cg3000_swctrlmap_variant,
+-		   b43_modparam_cg3000_swctrlmap_variant, int, 0644);
+-MODULE_PARM_DESC(cg3000_swctrlmap_variant,
+-		 "CG3000-2STAUS eCos swctrlmap_2g variant: 0=extpa/boardrev default, 1=later 5357-family default, 2=fallback default");
+-
+-static u16 b43_phy_ht_cg3000_route_reg(u16 reg)
+-{
+-	switch (b43_modparam_cg3000_rfseq_route) {
+-	case 1:
+-		return B43_PHY_EXTG(reg);
+-	case 2:
+-		return B43_PHY_OFDM(reg);
+-	default:
+-		return reg;
+-	}
+-}
+-
+-static void b43_phy_ht_cg3000_phy_write_direct(struct b43_wldev *dev,
+-					       u16 reg, u16 value)
+-{
+-	b43_phy_write(dev, b43_phy_ht_cg3000_route_reg(reg), value);
+-}
+-
+-static u16 b43_phy_ht_cg3000_phy_read_direct(struct b43_wldev *dev, u16 reg)
+-{
+-	return b43_phy_read(dev, b43_phy_ht_cg3000_route_reg(reg));
+-}
+ 
+ static void b43_phy_ht_cg3000_phy_maskset_direct(struct b43_wldev *dev,
+ 						 u16 reg, u16 mask, u16 set)
+ {
+-	u16 routed = b43_phy_ht_cg3000_route_reg(reg);
+-
+-	b43_write16f(dev, B43_MMIO_PHY_CONTROL, routed);
++	b43_write16f(dev, B43_MMIO_PHY_CONTROL, reg);
+ 	b43_write16(dev, B43_MMIO_PHY_DATA,
+ 		    (b43_read16(dev, B43_MMIO_PHY_DATA) & mask) | set);
+ 	dev->phy.writes_counter = 1;
+ }
+ 
+-static void b43_phy_ht_cg3000_rfseq_tab_stream_write16(struct b43_wldev *dev,
+-						       u16 value)
+-{
+-	b43_phy_ht_cg3000_phy_write_direct(dev,
+-					   B43_PHY_HT_RFSEQ_TABLE_DATALO,
+-					   value);
+-	/*
+-	 * b43_phy_write() inserts a PHY_VER read after 24 consecutive PCI PHY
+-	 * writes. eCos streams RFSEQ table data through this auto-incrementing
+-	 * window, so keep the b43 write watchdog quiet while the stream is
+-	 * active.
+-	 */
+-	dev->phy.writes_counter = 0;
+-}
+-
+-#define B43_PHY_HT_RFSEQ_TABLE7_CTL_OLD		0x44b
+-#define B43_PHY_HT_RFSEQ_TABLE7_CTL_OLD_ENABLE	0x0008
+-#define B43_PHY_HT_RFSEQ_TABLE7_CTL_REV4	0x450
+-#define B43_PHY_HT_RFSEQ_TABLE7_CTL_REV4_ENABLE	0x0001
+-
+-static u16 b43_phy_ht_cg3000_rfseq_table7_begin_write(struct b43_wldev *dev,
+-						      u16 *ctl_reg)
+-{
+-	u16 saved;
+-	u16 enable;
+-
+-	/*
+-	 * eCos MCP_iHtPhyWriteTableWithRfSeqSave wraps only RFSEQ table 7
+-	 * writes.  On PHY rev < 4 it saves PHY 0x44b and sets bit 0x0008;
+-	 * on PHY rev >= 4 it saves PHY 0x450 and sets bit 0x0001.
+-	 */
+-	if (dev->phy.rev >= 4) {
+-		*ctl_reg = B43_PHY_HT_RFSEQ_TABLE7_CTL_REV4;
+-		enable = B43_PHY_HT_RFSEQ_TABLE7_CTL_REV4_ENABLE;
+-	} else {
+-		*ctl_reg = B43_PHY_HT_RFSEQ_TABLE7_CTL_OLD;
+-		enable = B43_PHY_HT_RFSEQ_TABLE7_CTL_OLD_ENABLE;
+-	}
+-
+-	saved = b43_phy_ht_cg3000_phy_read_direct(dev, *ctl_reg);
+-	b43_phy_ht_cg3000_phy_write_direct(dev, *ctl_reg, saved | enable);
+-
+-	return saved;
+-}
+-
+-static void b43_phy_ht_cg3000_rfseq_table7_end_write(struct b43_wldev *dev,
+-						     u16 ctl_reg, u16 saved)
+-{
+-	b43_phy_ht_cg3000_phy_write_direct(dev, ctl_reg, saved);
+-}
+-
+-static u32 b43_phy_ht_cg3000_rfseq_tab_read32(struct b43_wldev *dev,
+-					      unsigned int table_id,
+-					      unsigned int offset)
+-{
+-	b43_phy_ht_cg3000_phy_write_direct(dev, B43_PHY_HT_RFSEQ_TABLE_ADDR,
+-					   (table_id << 10) | offset);
+-	return b43_phy_ht_cg3000_phy_read_direct(dev,
+-						 B43_PHY_HT_RFSEQ_TABLE_DATALO) |
+-	       b43_phy_ht_cg3000_phy_read_direct(dev,
+-						 B43_PHY_HT_RFSEQ_TABLE_DATAHI) << 16;
+-}
+-
+-static void b43_phy_ht_cg3000_rfseq_tab_write32(struct b43_wldev *dev,
+-						unsigned int table_id,
+-						unsigned int offset, u32 value)
+-{
+-	b43_phy_ht_cg3000_phy_write_direct(dev, B43_PHY_HT_RFSEQ_TABLE_ADDR,
+-					   (table_id << 10) | offset);
+-	b43_phy_ht_cg3000_phy_write_direct(dev, B43_PHY_HT_RFSEQ_TABLE_DATAHI,
+-					   value >> 16);
+-	b43_phy_ht_cg3000_phy_write_direct(dev, B43_PHY_HT_RFSEQ_TABLE_DATALO,
+-					   value);
+-	dev->phy.writes_counter = 0;
+-}
+-
+-static void b43_phy_ht_cg3000_write_rf_switch_table(struct b43_wldev *dev,
+-						    const u16 table[64])
+-{
+-	unsigned int i;
+-
+-	if (b43_modparam_cg3000_rfseq_route == 3) {
+-		b43_httab_write_bulk(dev, B43_HTTAB16(15, 0), 64, table);
+-		return;
+-	}
+-
+-	/*
+-	 * eCos MCP_iHtPhyProgramRfSwitchControl uploads RF switch table 15
+-	 * through the RF-sequencer table window at raw PHY registers
+-	 * 0x455/0x456/0x457, not the generic HTPHY table window used by
+-	 * b43_httab_write_bulk(). Do not wrap these raw register numbers
+-	 * in B43_PHY_EXTG().
+-	 *
+-	 * eCos streams the table through data-low after one address write.
+-	 * Mirror that sequence and reset writes_counter after every streamed
+-	 * data write so b43 does not inject an unrelated PHY_VER read into the
+-	 * auto-incrementing RFSEQ table window.
+-	 */
+-	b43_phy_ht_cg3000_phy_write_direct(dev, B43_PHY_HT_RFSEQ_TABLE_ADDR,
+-					   (15 << 10));
+-	for (i = 0; i < 64; i++)
+-		b43_phy_ht_cg3000_rfseq_tab_stream_write16(dev, table[i]);
+-}
+-
+-static void b43_phy_ht_cg3000_build_rf_switch_table(const u32 map[5],
+-						    const u32 extmap[5],
+-						    u16 table[64])
+-{
+-	u16 flags = b43_phy_ht_cg3000_swctrlmap_flags(map);
+-	bool skip_lower_on_tx = flags & 0x0100;
+-	bool force_path_from_flags = flags & 0x0200;
+-	bool forced_path = flags & 0x0400;
+-	unsigned int state;
+-
+-	for (state = 0; state < 64; state++) {
+-		bool path = state & 0x1;
+-		u16 value = 0;
+-
+-		if (state & 0x10) {
+-			if (force_path_from_flags)
+-				path = forced_path;
+-
+-			if (state & 0x08) {
+-				value = b43_phy_ht_cg3000_swctrlmap_byte(map, 13) |
+-					b43_phy_ht_cg3000_swctrlmap_byte(extmap, 13) << 8;
+-			} else if (state & 0x20) {
+-				value = b43_phy_ht_cg3000_swctrlmap_byte(map, 14) |
+-					b43_phy_ht_cg3000_swctrlmap_byte(extmap, 14) << 8;
+-			} else {
+-				value = b43_phy_ht_cg3000_swctrlmap_byte(map, 15) |
+-					b43_phy_ht_cg3000_swctrlmap_byte(extmap, 15) << 8;
+-			}
+-		}
+-
+-		if (skip_lower_on_tx && (state & 0x10)) {
+-			table[state] = value;
+-			continue;
+-		}
+-
+-		if (!(state & 0x04)) {
+-			if (state & 0x20) {
+-				unsigned int index = (state & 0x02) ? 1 : 2;
+-
+-				value |= b43_phy_ht_cg3000_swctrlmap_low(map, path, index) |
+-					 b43_phy_ht_cg3000_swctrlmap_low(extmap, path, index) << 8;
+-			} else {
+-				unsigned int index = (state & 0x02) ? 1 : 2;
+-
+-				value |= b43_phy_ht_cg3000_swctrlmap_high(map, path, index) |
+-					 b43_phy_ht_cg3000_swctrlmap_high(extmap, path, index) << 8;
+-			}
+-		} else if (state & 0x02) {
+-			value |= b43_phy_ht_cg3000_swctrlmap_low(map, path, 0) |
+-				 b43_phy_ht_cg3000_swctrlmap_low(extmap, path, 0) << 8;
+-		} else {
+-			value |= b43_phy_ht_cg3000_swctrlmap_high(map, path, 0) |
+-				 b43_phy_ht_cg3000_swctrlmap_high(extmap, path, 0) << 8;
+-		}
+-
+-		table[state] = value;
+-	}
+-}
+-
+-static void b43_phy_ht_cg3000_apply_rf_switch_map(struct b43_wldev *dev)
+-{
+-	static const u32 swctrlmap_2g_variants[][5] = {
+-		/*
+-		 * These are the three default swctrlmap_2g branches observed
+-		 * in eCos MCP_iWlHtphyParseInitvars(). The board-specific
+-		 * SPROM path can also override swctrlmap_2g explicitly; the
+-		 * CG3000-2STAUS SPROM dump currently does not expose one.
+-		 */
+-		{ 100795906, 201853960, 67109888, 0x00080808, 1791 },
+-		{ 67109888, 201853960, 67109888, 0x00080808, 1791 },
+-		{ 151652618, 84280582, 151652618, 0x00060606, 1791 },
+-	};
+-	static const u32 swctrlmapext_2g[5] = { 0 };
+-	const u32 *swctrlmap_2g = swctrlmap_2g_variants[0];
+-	int variant = b43_modparam_cg3000_swctrlmap_variant;
+-	u16 table[64];
+-	u16 rf_control;
+-
+-	if (b43_current_band(dev->wl) != NL80211_BAND_2GHZ)
+-		return;
+-
+-	if (!b43_modparam_cg3000_swctrlmap)
+-		return;
+-
+-	if (variant >= 0 && variant < ARRAY_SIZE(swctrlmap_2g_variants))
+-		swctrlmap_2g = swctrlmap_2g_variants[variant];
+-	else
+-		variant = 0;
+-
+-	b43_phy_ht_cg3000_build_rf_switch_table(swctrlmap_2g, swctrlmapext_2g,
+-						table);
+-	rf_control = b43_phy_ht_cg3000_swctrlmap_byte(swctrlmap_2g, 19) |
+-		     b43_phy_ht_cg3000_swctrlmap_byte(swctrlmapext_2g, 19) << 8;
+-
+-	/*
+-	 * eCos MCP_iHtPhyProgramRfSwitchControl writes PHY 0x4e2[10:0]
+-	 * from swctrlmap byte 19 and uploads the expanded map to HTPHY
+-	 * table 15. eCos MCP_iWlHtphyParseInitvars selects the 2 GHz
+-	 * extpagain2g default swctrlmap_2g above. No default
+-	 * swctrlmapext_2g write was observed in the eCos path for this board.
+-	 * Keep swctrlmapext_2g empty to match that path.
+-	 */
+-	b43_phy_ht_cg3000_phy_maskset_direct(dev, 0x04e2, ~0x07ff, rf_control);
+-	b43_phy_ht_cg3000_write_rf_switch_table(dev, table);
+-	if (dev->phy.rev >= 4)
+-		b43_phy_set(dev, 0x044f, 0x2000);
+-	b43_phy_ht_cg3000_phy_write_direct(dev, B43_PHY_HT_RFSEQ_TABLE_ADDR,
+-					   (15 << 10));
+-}
+-
+-static void b43_phy_ht_cg3000_apply_gain_table(struct b43_wldev *dev)
+-{
+-	static const u8 ecos_2g_gain_table[128][5] = {
+-		{ 0xf6, 0xff, 0x7f, 0x00, 0x41 },
+-		{ 0xf6, 0xf7, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0xee, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0xe9, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0xde, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0xd9, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0xd2, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0xca, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0xc4, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0xbd, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0xb7, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0xb1, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0xab, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0xa5, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x9f, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x9a, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x95, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x91, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x8c, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x88, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x83, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x7f, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x7b, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x78, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x74, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x70, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x6c, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x68, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x65, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x61, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x5d, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x5a, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x58, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x55, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x52, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x50, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x4d, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x4a, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x48, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x45, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x42, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x40, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x3f, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x3d, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x3b, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x39, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x38, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x36, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x35, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x33, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x32, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x30, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x2f, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x2e, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x2c, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x2b, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x2a, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x29, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x28, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x27, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x26, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x24, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x23, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x22, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x21, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x20, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x1f, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x1e, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x1d, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x1d, 0x7f, 0x00, 0x3e },
+-		{ 0xf6, 0x1c, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x1b, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x1a, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x19, 0x7f, 0x00, 0x41 },
+-		{ 0xf6, 0x18, 0x7f, 0x00, 0x41 },
+-		{ 0xf6, 0x18, 0x7f, 0x00, 0x3f },
+-		{ 0xf6, 0x17, 0x7f, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x7a, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x76, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x74, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x71, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x6c, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x68, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x65, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x61, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x5e, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x5a, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x57, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x54, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x51, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x4e, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x4c, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x49, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x47, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x44, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x42, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x40, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x3c, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x3a, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x38, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x36, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x34, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x32, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x31, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x2f, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x2d, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x2c, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x2b, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x29, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x28, 0x00, 0x3f },
+-		{ 0xf6, 0x17, 0x26, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x25, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x24, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x23, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x22, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x21, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x20, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x20, 0x00, 0x3e },
+-		{ 0xf6, 0x17, 0x1e, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x1d, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x1c, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x1c, 0x00, 0x3e },
+-		{ 0xf6, 0x17, 0x1b, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x1a, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x19, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x18, 0x00, 0x40 },
+-		{ 0xf6, 0x17, 0x18, 0x00, 0x3e },
+-		{ 0xf6, 0x17, 0x17, 0x00, 0x40 },
+-	};
+-	unsigned int i;
+-	u16 ctl_reg, saved_ctl;
+-	u32 modified_table[128];
+-
+-	if (!b43_cg3000_4331_board(dev))
+-		return;
+-
+-	if (b43_current_band(dev->wl) != NL80211_BAND_2GHZ)
+-		return;
+-
+-	/*
+-	 * eCos sub_80A6F138 programs RF-sequencer table 7 from the selected
+-	 * 2 GHz init table.  For CG3000-2STAUS that selected table is the
+-	 * 128-entry table at image1.out:0x81107fd8, with one 5-byte record per
+-	 * TX power index.
+-	 */
+-	saved_ctl = b43_phy_ht_cg3000_rfseq_table7_begin_write(dev, &ctl_reg);
+-	for (i = 0; i < ARRAY_SIZE(ecos_2g_gain_table); i++) {
+-		const u8 *entry = ecos_2g_gain_table[i];
+-		u32 value = (0xff << 24) | (entry[2] << 16) |
+-			    (entry[1] << 8) | entry[0];
+-
+-		b43_phy_ht_cg3000_rfseq_tab_write32(dev, 7, 192 + i, value);
+-	}
+-	b43_phy_ht_cg3000_rfseq_table7_end_write(dev, ctl_reg, saved_ctl);
+-
+-	for (i = 0; i < ARRAY_SIZE(ecos_2g_gain_table); i++) {
+-		const u8 *entry = ecos_2g_gain_table[i];
+-		u32 value = b43_phy_ht_cg3000_rfseq_tab_read32(dev, 7, 320 + i);
+-
+-		value = (value & 0x000fffff) | (entry[3] << 28) |
+-			(entry[4] << 20);
+-		modified_table[i] = value;
+-	}
+-
+-	saved_ctl = b43_phy_ht_cg3000_rfseq_table7_begin_write(dev, &ctl_reg);
+-	for (i = 0; i < ARRAY_SIZE(ecos_2g_gain_table); i++)
+-		b43_phy_ht_cg3000_rfseq_tab_write32(dev, 7, 320 + i, modified_table[i]);
+-	b43_phy_ht_cg3000_rfseq_table7_end_write(dev, ctl_reg, saved_ctl);
+-}
+-
+-static s16 b43_phy_ht_cg3000_sat_add_s16(s16 a, s16 b)
+-{
+-	int value = a + b;
+-
+-	if (value > 32767)
+-		return 32767;
+-	if (value < -32768)
+-		return -32768;
+-
+-	return value;
+-}
+-
+-static s32 b43_phy_ht_cg3000_sat_add_s32(s32 a, s32 b)
+-{
+-	s64 value = (s64)a + b;
+-
+-	if (value > 0x7fffffff)
+-		return 0x7fffffff;
+-	if (value < (-0x7fffffff - 1))
+-		return -0x7fffffff - 1;
+-
+-	return value;
+-}
+-
+-static s16 b43_phy_ht_cg3000_norm_shift_s32(s32 value)
+-{
+-	u32 shifted = value;
+-	s16 count = 0;
+-
+-	if (!value)
+-		return 31;
+-
+-	while (((s32)shifted >> 31) == ((s32)shifted >> 30)) {
+-		shifted <<= 1;
+-		count++;
+-	}
+-
+-	return count;
+-}
+-
+-static s16 b43_phy_ht_cg3000_scale_s16(s16 value, int shift)
+-{
+-	int i;
+-
+-	if (shift < -15)
+-		shift = -15;
+-	if (shift > 15)
+-		shift = 15;
+-	if (shift <= 0)
+-		return value >> -shift;
+-
+-	for (i = 0; i < shift; i++)
+-		value = b43_phy_ht_cg3000_sat_add_s16(value, value);
+-
+-	return value;
+-}
+-
+-static s32 b43_phy_ht_cg3000_scale_s32(s32 value, int shift)
+-{
+-	int i;
+-
+-	if (shift < -31)
+-		shift = -31;
+-	if (shift > 31)
+-		shift = 31;
+-	if (shift < 0)
+-		return value >> -shift;
+-
+-	for (i = 0; i < shift; i++)
+-		value = b43_phy_ht_cg3000_sat_add_s32(value, value);
+-
+-	return value;
+-}
+-
+-static s16 b43_phy_ht_cg3000_mul_q15(s16 a, s16 b)
+-{
+-	s32 product;
+-
+-	if (a == -32768 && b == -32768)
+-		product = -2;
+-	else
+-		product = 2 * a * b;
+-
+-	return product >> 16;
+-}
+-
+-static void b43_phy_ht_cg3000_log2_fixed(u32 value, s16 exponent,
+-					 s16 *mantissa, s16 *shift)
+-{
+-	static const s16 log2_lut[] = {
+-		0, 1455, 2866, 4236, 5568, 6863, 8124, 9352,
+-		10549, 11716, 12855, 13968, 15055, 16117, 17156,
+-		18173, 19168, 20143, 21098, 22034, 22952, 23852,
+-		24736, 25604, 26455, 27292, 28114, 28922, 29717,
+-		30498, 31267, 32024,
+-	};
+-	s16 norm_shift = b43_phy_ht_cg3000_norm_shift_s32(value);
+-	u32 normalized = value << norm_shift;
+-	u32 index = (normalized >> 25) & 0x1f;
+-	u16 delta = log2_lut[index + 1] - log2_lut[index];
+-	s16 interp = ((normalized & 0x01ffffff) >> 9) * delta >> 16;
+-	s16 log_value = b43_phy_ht_cg3000_sat_add_s16(log2_lut[index],
+-						      interp);
+-	s16 exp_shift = exponent + norm_shift - 30;
+-	s32 normalized_log = b43_phy_ht_cg3000_sat_add_s32(log_value,
+-							   -32768 * exp_shift);
+-	s16 out_shift = b43_phy_ht_cg3000_norm_shift_s32(normalized_log);
+-	s32 scaled = b43_phy_ht_cg3000_scale_s32(normalized_log,
+-						 out_shift - 16);
+-
+-	*mantissa = b43_phy_ht_cg3000_mul_q15(scaled, 19728);
+-	*shift = out_shift;
+-}
+-
+-static void b43_phy_ht_cg3000_apply_parfps_table(struct b43_wldev *dev)
+-{
+-	static const u8 ecos_2g_gain_keys[128] = {
+-		0x41, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x3e, 0x40, 0x40,
+-		0x40, 0x41, 0x41, 0x3f, 0x40, 0x40, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x3f, 0x40, 0x40,
+-		0x40, 0x40, 0x40, 0x40, 0x40, 0x3e, 0x40, 0x40,
+-		0x40, 0x3e, 0x40, 0x40, 0x40, 0x40, 0x3e, 0x40,
+-	};
+-	const u8 parfps = 8;
+-	const u8 vlin2g = 1;
+-	const u8 gain_settle_dly_2g = 3;
+-	u16 ctl_reg, saved_ctl;
+-	s16 ref_mantissa;
+-	s16 ref_shift;
+-	s16 last_mantissa = 0;
+-	s16 last_shift = 0;
+-	s16 last_gain = -1;
+-	u8 last_scale_shift = 0;
+-	unsigned int i;
+-
+-	if (!b43_cg3000_4331_board(dev))
+-		return;
+-
+-	if (b43_current_band(dev->wl) != NL80211_BAND_2GHZ)
+-		return;
+-
+-	b43_phy_ht_cg3000_log2_fixed(64, 0, &ref_mantissa, &ref_shift);
+-
+-	saved_ctl = b43_phy_ht_cg3000_rfseq_table7_begin_write(dev, &ctl_reg);
+-	for (i = 0; i < 128; i++) {
+-		s16 gain = ecos_2g_gain_keys[i];
+-		s32 numerator;
+-		u32 value;
+-
+-		if (gain != last_gain) {
+-			s16 mantissa;
+-			s16 shift;
+-			s16 ref = ref_mantissa;
+-			s16 common_shift;
+-
+-			b43_phy_ht_cg3000_log2_fixed(gain, 0, &mantissa,
+-						     &shift);
+-			if (shift >= ref_shift) {
+-				mantissa = b43_phy_ht_cg3000_scale_s16(mantissa,
+-								       shift - ref_shift);
+-				common_shift = ref_shift;
+-			} else {
+-				ref = b43_phy_ht_cg3000_scale_s16(ref_mantissa,
+-								  ref_shift - shift);
+-				common_shift = shift;
+-			}
+-
+-			last_mantissa = b43_phy_ht_cg3000_sat_add_s16(mantissa,
+-								      -ref);
+-			last_shift = common_shift;
+-			last_gain = gain;
+-			last_scale_shift = common_shift < 4 ? 4 - common_shift :
+-					   common_shift - 4;
+-		}
+-
+-		numerator = (i << last_scale_shift) + 5 * last_mantissa;
+-		if (last_scale_shift >= 2)
+-			numerator += 1 << (last_scale_shift - 2);
+-		if (last_scale_shift)
+-			numerator >>= last_scale_shift - 1;
+-		value = (numerator * parfps) >> 3;
+-		value |= vlin2g << 10;
+-		b43_phy_ht_cg3000_rfseq_tab_write32(dev, 7, 576 + i, value);
+-	}
+-	b43_phy_ht_cg3000_rfseq_table7_end_write(dev, ctl_reg, saved_ctl);
+-
+-	{
+-		u32 settle_value = b43_phy_ht_cg3000_rfseq_tab_read32(dev, 7,
+-								      576 + gain_settle_dly_2g);
+-
+-		saved_ctl = b43_phy_ht_cg3000_rfseq_table7_begin_write(dev, &ctl_reg);
+-		for (i = 0; i <= gain_settle_dly_2g; i++)
+-			b43_phy_ht_cg3000_rfseq_tab_write32(dev, 7, 576 + i, settle_value);
+-		b43_phy_ht_cg3000_rfseq_table7_end_write(dev, ctl_reg, saved_ctl);
+-	}
+-}
+-
+-static void b43_phy_ht_cg3000_apply_table24(struct b43_wldev *dev)
+-{
+-	unsigned int i;
+-
+-	if (!b43_cg3000_4331_board(dev))
+-		return;
+-
+-	if (b43_current_band(dev->wl) != NL80211_BAND_2GHZ)
+-		return;
+-
+-	/*
+-	 * The proprietary CG3000 eCos HTPHY init calls sub_80A72964 after
+-	 * programming RF switch control.  That routine writes table 24 through
+-	 * the RF-sequencer table window as 256 32-bit entries, each set to
+-	 * 0x00080000.
+-	 */
+-	b43_phy_ht_cg3000_phy_write_direct(dev, B43_PHY_HT_RFSEQ_TABLE_ADDR,
+-					   24 << 10);
+-	for (i = 0; i < 256; i++) {
+-		b43_phy_ht_cg3000_phy_write_direct(dev,
+-						   B43_PHY_HT_RFSEQ_TABLE_DATAHI,
+-						   0x0008);
+-		b43_phy_ht_cg3000_phy_write_direct(dev,
+-						   B43_PHY_HT_RFSEQ_TABLE_DATALO,
+-						   0x0000);
+-	}
+-	dev->phy.writes_counter = 0;
+-
+-}
+ 
+ static void b43_phy_ht_cg3000_apply_register_tables(struct b43_wldev *dev)
+ {
+@@ -1636,7 +936,6 @@
+ 	 */
+ 	b43_phy_ht_cg3000_apply_pdet_range(dev);
+ 	b43_phy_ht_cg3000_apply_triso(dev);
+-	b43_phy_ht_cg3000_apply_rf_switch_map(dev);
+ 	b43_phy_ht_cg3000_apply_aa2g(dev);
+ }
+ 
+@@ -2046,10 +1345,6 @@
+ 	tmp = b43_httab_read(dev, B43_HTTAB16(7, 0x164));
+ 	b43_httab_write(dev, B43_HTTAB16(7, 0x16a), tmp);
+ 
+-	b43_phy_ht_cg3000_apply_gain_table(dev);
+-	b43_phy_ht_cg3000_apply_rf_switch_map(dev);
+-	b43_phy_ht_cg3000_apply_parfps_table(dev);
+-	b43_phy_ht_cg3000_apply_table24(dev);
+ 	b43_phy_ht_cg3000_apply_register_tables(dev);
+ 	b43_phy_ht_cg3000_apply_ecos_afe_init(dev);
+ 
