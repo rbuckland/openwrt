@@ -1,0 +1,21 @@
+Subject: [PATCH] bcma: sprom: extract rev 9 2.4 GHz power offsets
+
+20 MHz CCK, OFDM and MCS offsets. Used by b43 on HT-PHY.
+
+---
+--- a/drivers/bcma/sprom.c
++++ b/drivers/bcma/sprom.c
+@@ -318,6 +318,13 @@
+ 		SPEX(core_pwr_info[i].pa_5gh[2], o + SSB_SROM8_5GH_PA_2, ~0, 0);
+ 	}
+ 
++	/* Word offsets as in brcm80211 bcmsrom_fmt.h */
++	if (bus->sprom.revision == 9) {
++		SPEX(cckbw202gpo, 160 * 2, ~0, 0);
++		SPEX32(legofdmbw202gpo, 162 * 2, ~0, 0);
++		SPEX32(mcsbw202gpo, 178 * 2, ~0, 0);
++	}
++
+ 	SPEX(fem.ghz2.tssipos, SSB_SPROM8_FEM2G, SSB_SROM8_FEM_TSSIPOS,
+ 	     SSB_SROM8_FEM_TSSIPOS_SHIFT);
+ 	SPEX(fem.ghz2.extpa_gain, SSB_SPROM8_FEM2G, SSB_SROM8_FEM_EXTPA_GAIN,
