@@ -55,6 +55,10 @@ Patch 869, phone at -23 dBm, setting switched every 4 s:
 
 One stream, 20 MHz, no aggregation, 2.4 GHz only. No cable modem support.
 
+## Download
+
+Images are on the [releases page](https://github.com/rbuckland/openwrt/releases), built by GitHub Actions.
+
 ## Build
 
 Needs a case-sensitive file system.
@@ -62,6 +66,7 @@ Needs a case-sensitive file system.
 ```sh
 cp cg3000-2staus/feeds.conf feeds.conf
 ./scripts/feeds update -a && ./scripts/feeds install -a
+cp -r cg3000-2staus/files files
 cp cg3000-2staus/config.seed .config && make defconfig
 make -j"$(nproc)"
 ```
@@ -70,4 +75,4 @@ make -j"$(nproc)"
 
 First install needs serial and U-Boot, see [#17464](https://github.com/openwrt/openwrt/pull/17464).
 Back up the whole NAND first. After that, use `sysupgrade`.
-Boots with OpenWrt defaults: 192.168.1.1, DHCP on, no root password. Set these before joining a LAN.
+Boots with OpenWrt defaults: 192.168.1.1, DHCP on, no root password, Wi-Fi off. Set these before joining a LAN.
