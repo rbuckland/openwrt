@@ -1,0 +1,66 @@
+Subject: [PATCH] b43: fix fallback rate accounting
+
+The firmware falls back after 3 short or 2 long attempts, not 7 or 4. Fallback
+successes were credited to the primary rate.
+
+---
+--- a/drivers/net/wireless/broadcom/b43/b43.h
++++ b/drivers/net/wireless/broadcom/b43/b43.h
+@@ -299,6 +299,9 @@
+ #define B43_SHM_SH_MCASTCOOKIE		0x00A8	/* Last bcast/mcast frame ID */
+ #define B43_SHM_SH_SFFBLIM		0x0044	/* Short frame fallback retry limit */
+ #define B43_SHM_SH_LFFBLIM		0x0046	/* Long frame fallback retry limit */
++/* Attempts at the primary rate before the firmware uses the fallback rate */
++#define B43_SHORT_FALLBACK_LIMIT	3
++#define B43_LONG_FALLBACK_LIMIT		2
+ #define B43_SHM_SH_BEACPHYCTL		0x0054	/* Beacon PHY TX control word (see PHY TX control) */
+ #define B43_SHM_SH_EXTNPHYCTL		0x00B0	/* Extended bytes for beacon PHY control (N) */
+ #define B43_SHM_SH_BCN_LI		0x00B6	/* beacon listen interval */
+--- a/drivers/net/wireless/broadcom/b43/main.c
++++ b/drivers/net/wireless/broadcom/b43/main.c
+@@ -5190,8 +5190,10 @@
+ 
+ 	b43_set_retry_limits(dev, B43_DEFAULT_SHORT_RETRY_LIMIT,
+ 			     B43_DEFAULT_LONG_RETRY_LIMIT);
+-	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_SFFBLIM, 3);
+-	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_LFFBLIM, 2);
++	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_SFFBLIM,
++			B43_SHORT_FALLBACK_LIMIT);
++	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_LFFBLIM,
++			B43_LONG_FALLBACK_LIMIT);
+ 
+ 	/* Disable sending probe responses from firmware.
+ 	 * Setting the MaxTime to one usec will always trigger
+--- a/drivers/net/wireless/broadcom/b43/xmit.c
++++ b/drivers/net/wireless/broadcom/b43/xmit.c
+@@ -627,16 +627,16 @@
+ 		mac_ctl |= B43_TXH_MAC_5GHZ;
+ 
+ 	/* Overwrite rates[0].count to make the retry calculation
+-	 * in the tx status easier. need the actual retry limit to
+-	 * detect whether the fallback rate was used.
++	 * in the tx status easier. This is the fallback limit, not the
++	 * total retry limit.
+ 	 */
+ 	if (rate_mcs || rate_fb_mcs ||
+ 	    (rates[0].flags & IEEE80211_TX_RC_USE_RTS_CTS) ||
+ 	    (rates[0].count <= dev->wl->hw->conf.long_frame_max_tx_count)) {
+-		rates[0].count = dev->wl->hw->conf.long_frame_max_tx_count;
++		rates[0].count = B43_LONG_FALLBACK_LIMIT;
+ 		mac_ctl |= B43_TXH_MAC_LONGFRAME;
+ 	} else {
+-		rates[0].count = dev->wl->hw->conf.short_frame_max_tx_count;
++		rates[0].count = B43_SHORT_FALLBACK_LIMIT;
+ 	}
+ 
+ 	/* Generate the RTS or CTS-to-self frame */
+@@ -1128,7 +1128,8 @@
+ 		report->status.rates[0].count = 0;
+ 		report->status.rates[1].count = status->frame_count;
+ 	} else {
+-		if (status->frame_count > retry_limit) {
++		if (status->frame_count > retry_limit &&
++		    report->status.rates[1].idx >= 0) {
+ 			report->status.rates[0].count = retry_limit;
+ 			report->status.rates[1].count = status->frame_count -
+ 					retry_limit;
