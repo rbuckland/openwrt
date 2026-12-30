@@ -56,7 +56,7 @@ jobs:
         run: |
           mkdir out
           cd bin/targets/bmips/bcm3383
-          cp ./*sysupgrade.bin ./*initramfs*.bin ./*factory.ubi ./u-boot-* ./*.manifest "$GITHUB_WORKSPACE/out/"
+          cp ./*sysupgrade.bin ./*initramfs*.bin ./*factory.ubi ./u-boot-*/u-boot* ./*.manifest "$GITHUB_WORKSPACE/out/"
           cd "$GITHUB_WORKSPACE/out"
           sha256sum -- * | tee SHA256SUMS
           sha256sum "$GITHUB_WORKSPACE"/build_dir/target-*/root-bmips/lib/modules/*/b43.ko
