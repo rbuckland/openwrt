@@ -5,6 +5,11 @@ on:
     branches: [cg3000-2staus]
     paths-ignore: ['**.md']
   workflow_dispatch:
+    inputs:
+      debug:
+        description: b43 debug build, no release
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -41,10 +46,12 @@ jobs:
           ./scripts/feeds install -a
           cp -r cg3000-2staus/files files
           cp cg3000-2staus/config.seed .config
+          if [ "${{ inputs.debug }}" = true ]; then echo CONFIG_PACKAGE_B43_DEBUG=y >> .config; fi
           make defconfig
           while read -r l; do
             grep -qxF "$l" .config || { echo "::error::dropped by defconfig: $l"; exit 1; }
           done < cg3000-2staus/config.seed
+          if [ "${{ inputs.debug }}" = true ]; then grep -qx CONFIG_PACKAGE_B43_DEBUG=y .config; fi
 
       - name: Download sources
         run: make -j8 download || make -j1 download V=s
@@ -60,13 +67,15 @@ jobs:
           cd "$GITHUB_WORKSPACE/out"
           sha256sum -- * | tee SHA256SUMS
           sha256sum "$GITHUB_WORKSPACE"/build_dir/target-*/root-bmips/lib/modules/*/b43.ko
+          if [ "${{ inputs.debug }}" = true ]; then cp "$GITHUB_WORKSPACE"/build_dir/target-*/root-bmips/lib/modules/*/b43.ko .; fi
 
       - uses: actions/upload-artifact@v7
         with:
-          name: cg3000-2staus
+          name: cg3000-2staus${{ inputs.debug && '-debug' || '' }}
           path: out
 
       - name: Release
+        if: ${{ !inputs.debug }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
