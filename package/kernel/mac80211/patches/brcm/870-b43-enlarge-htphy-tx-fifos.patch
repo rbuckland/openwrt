@@ -1,0 +1,71 @@
+Subject: [PATCH] b43: enlarge the small TX FIFOs on core rev 29
+
+The initvals give the background, video, voice and multicast FIFOs 9 to 14
+blocks of 256 bytes. A frame of about 900 bytes in the voice FIFO, or 1200 in
+the video FIFO, is never sent and stops the queue until the core is reset.
+Probe and auth responses share the voice queue, so clients can no longer join.
+
+---
+--- a/drivers/net/wireless/broadcom/b43/b43.h
++++ b/drivers/net/wireless/broadcom/b43/b43.h
+@@ -129,6 +129,7 @@
+ #define B43_MMIO_XMTFIFO_WR_PTR		0x52A	/* core rev>= 16 only */
+ #define B43_MMIO_XMTFIFODEF1		0x52C	/* core rev>= 16 only */
+ #define B43_MMIO_XMTFIFOCMD		0x540
++#define  B43_XMTFIFOCMD_RESET		0x8000
+ #define B43_MMIO_XMTFIFOFLUSH		0x542
+ #define B43_MMIO_XMTFIFOTHRESH		0x544
+ #define B43_MMIO_XMTFIFORDY		0x546
+--- a/drivers/net/wireless/broadcom/b43/main.c
++++ b/drivers/net/wireless/broadcom/b43/main.c
+@@ -3496,6 +3496,42 @@ static void b43_chip_exit(struct b43_wldev *dev)
+ 	/* firmware is released later */
+ }
+ 
++/* The initvals give TX FIFOs 0, 2, 3 and 4 only 9 to 14 blocks of 256 bytes.
++ * A large frame never leaves such a FIFO, and the queue stops for good.
++ * Move them to the unused blocks 0x42-0xc1, 32 blocks each.
++ */
++static void b43_htphy_enlarge_tx_fifos(struct b43_wldev *dev)
++{
++	static const u8 fifos[] = { 3, 2, 0, 4 };
++	const u16 size = 32;
++	u16 start = 0x42, sizes;
++	int i;
++
++	if (dev->phy.type != B43_PHYTYPE_HT || dev->dev->core_rev != 29)
++		return;
++
++	for (i = 0; i < ARRAY_SIZE(fifos); i++) {
++		u16 cmd = B43_XMTFIFOCMD_RESET | fifos[i] << 8;
++
++		b43_write16(dev, B43_MMIO_XMTFIFOCMD, cmd);
++		b43_write16(dev, B43_MMIO_XMTFIFODEF,
++			    (start + size - 1) << 8 | start);
++		b43_write16(dev, B43_MMIO_XMTFIFODEF1, 0);
++		b43_write16(dev, B43_MMIO_XMTFIFOCMD, cmd);
++		start += size;
++	}
++
++	/* The firmware keeps its own copy of the sizes */
++	sizes = b43_shm_read16(dev, B43_SHM_SHARED, B43_SHM_SH_SIZE01);
++	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_SIZE01,
++			(sizes & 0xff00) | size);
++	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_SIZE23,
++			size << 8 | size);
++	sizes = b43_shm_read16(dev, B43_SHM_SHARED, B43_SHM_SH_SIZE45);
++	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_SIZE45,
++			(sizes & 0xff00) | size);
++}
++
+ /* Initialize the chip
+  * https://bcm-specs.sipsolutions.net/ChipInit
+  */
+@@ -3524,6 +3560,7 @@ static int b43_chip_init(struct b43_wldev *dev)
+ 	err = b43_upload_initvals(dev);
+ 	if (err)
+ 		goto err_gpio_clean;
++	b43_htphy_enlarge_tx_fifos(dev);
+ 
+ 	err = b43_upload_initvals_band(dev);
+ 	if (err)

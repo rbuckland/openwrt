@@ -24,6 +24,7 @@ Unofficial, tested on one unit.
 | 867 | Rate control credits the rate that was used |
 | 868 | Retry limits take effect, 10 tries instead of 4 |
 | 869 | Strong clients no longer lose frames in bursts |
+| 870 | Large voice, video and background frames no longer stop the queue |
 | dtsi | Readable console at 115200 |
 
 b43 used the N-PHY layout for TX PHY control word 1. HT-PHY differs:
